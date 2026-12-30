@@ -1,0 +1,15 @@
+.venv/
+data/
+!tests/data/
+__pycache__/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+
+benchmark_results/
+benchmark_results.zip
+experiments/
+
+# local scratch artifacts, not part of the project
+Pasted image.png
+/*.pdf

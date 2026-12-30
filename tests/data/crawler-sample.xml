@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<benchmarkSuite testsuite="benchmark" version="1.2">
+  <benchmarkTest URL="https://localhost:8443/benchmark/sqli-00/BenchmarkTest00001" tcName="BenchmarkTest00001" tcType="SERVLET">
+    <getparam name="username" value="foo" />
+  </benchmarkTest>
+  <benchmarkTest URL="https://localhost:8443/benchmark/xss-00/BenchmarkTest00007" tcName="BenchmarkTest00007" tcType="SERVLET">
+    <formparam name="answer" value="bar" />
+  </benchmarkTest>
+  <benchmarkTest URL="https://localhost:8443/benchmark/cmdi-00/BenchmarkTest00011" tcName="BenchmarkTest00011" tcType="SERVLET">
+    <getparam name="vector" value="baz" />
+  </benchmarkTest>
+  <benchmarkTest URL="https://localhost:8443/benchmark/pathtraver-00/BenchmarkTest00015" tcName="BenchmarkTest00015" tcType="SERVLET">
+    <cookie name="BenchmarkTest00015" value="FileName" />
+  </benchmarkTest>
+</benchmarkSuite>
