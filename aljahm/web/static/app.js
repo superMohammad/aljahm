@@ -14,9 +14,9 @@ const TYPES = {
 };
 const GLYPH = { trigger: "◆", setup: "▦", task: "▣", think: "◇", tool: "▸", check: "✓", trim: "⊟", finish: "◉" };
 const LEGEND_TYPES = ["task", "think", "tool", "check", "trim"];
-const NUMBERS = ["context_window", "max_output_tokens", "temperature", "max_attempts", "compact_at_percent", "max_thinking_tokens", "max_minutes", "max_turns", "max_tool_calls_per_turn", "finding_sweeps"];
+const NUMBERS = ["context_window", "max_output_tokens", "temperature", "top_p", "max_attempts", "compact_at_percent", "max_thinking_tokens", "max_minutes", "max_turns", "max_tool_calls_per_turn", "finding_sweeps"];
 const SWITCHES = ["whole_model_on_gpu", "thinking"];
-const RESUMABLE = ["failed", "blocked", "stopped", "interrupted"];
+const RESUMABLE = ["done", "failed", "blocked", "stopped", "interrupted"];
 const statusText = (status) => t(`status.${status}`);
 const ACTIVE = new Set(["queued", "running"]);
 const KNOWN_RESULT = new Set(["answer", "files", "sources", "confidence", "open_questions", "risks"]);
@@ -26,7 +26,7 @@ const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 
 const app = {
   catalog: null, run: null, nodes: new Map(), selected: null, live: null, source: null, retry: null,
-  files: [], filesKey: "", loading: false, report: null, reportChanged: null, resultKey: null,
+  files: [], filesKey: "", loading: false, report: null, reportChanged: null, resultKey: null, composerFiles: [],
   tab: TABS.includes(localStorage.getItem("qwen-tab")) ? localStorage.getItem("qwen-tab") : "overview", scheduled: null,
   tl: { model: [], key: "", search: "", filters: new Set(), rowH: 46, attached: false },
   drawer: { full: false },
@@ -202,6 +202,24 @@ function updateLimits() {
   return problem;
 }
 
+const CUSTOM_MODEL = "__custom__";
+
+/** Rebuild the model dropdown from the known names, keeping the text input as the canonical value.
+ *  A trailing "Custom model…" entry reveals the free-text input for an id that is not in the list. */
+function fillModelChoices(names) {
+  const form = $("job-form").elements;
+  const current = form.model.value;
+  const unique = [...new Set([current, ...names])].filter(Boolean);
+  const select = $("model-choices");
+  select.replaceChildren(
+    ...unique.map((name) => el("option", { value: name }, name)),
+    el("option", { value: CUSTOM_MODEL, "data-i18n": "set.customModel" }, t("set.customModel")),
+  );
+  const custom = !current || !unique.includes(current);
+  select.value = custom ? CUSTOM_MODEL : current;
+  form.model.hidden = !custom;
+}
+
 async function refreshModel() {
   const request = ++infoRequest;
   reportedContext = null;
@@ -218,7 +236,7 @@ async function refreshModel() {
       });
       if (request !== infoRequest) return;
       const health = res.health ?? {};
-      if (health.installed?.length) $("model-list").replaceChildren(...health.installed.map((name) => el("option", { value: name })));
+      if (health.installed?.length) fillModelChoices(health.installed);
       reportedContext = res.info?.model_context ?? null;
       updateLimits();
       report.replaceChildren(
@@ -256,10 +274,77 @@ async function refreshModel() {
   }
 }
 
+const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+
 function providerChanged() {
-  const openai = $("job-form").elements.provider.value === "openai";
+  const form = $("job-form").elements;
+  const openai = form.provider.value === "openai";
   document.querySelector(".key-field").hidden = !openai;
+  document.querySelector(".profile-field").hidden = !openai;
+  document.querySelector(".topp-field").hidden = !openai;
+  $("base-url-label").textContent = openai ? t("set.baseUrlApi") : t("set.baseUrl");
+  // Swap in a sensible default address for the chosen provider, but never overwrite one the user typed.
+  const ollamaDefault = app.catalog.defaults.base_url;
+  const current = form.base_url.value.trim();
+  if (openai && (current === "" || current === ollamaDefault)) form.base_url.value = OPENROUTER_BASE_URL;
+  else if (!openai && (current === "" || current === OPENROUTER_BASE_URL)) form.base_url.value = ollamaDefault;
+  if (openai) refreshProfiles().catch(() => {});
   modelChanged();
+}
+
+let profilesCache = [];
+
+async function refreshProfiles() {
+  const { providers } = await api("/api/providers");
+  profilesCache = providers ?? [];
+  const select = $("profile-choices");
+  const chosen = select.value;
+  select.replaceChildren(
+    el("option", { value: "" }, t("set.profileNone")),
+    ...profilesCache.map((p) => el("option", { value: p.name }, p.name)),
+  );
+  if (profilesCache.some((p) => p.name === chosen)) select.value = chosen;
+  $("delete-profile").hidden = !select.value;
+}
+
+function profileChosen() {
+  const form = $("job-form").elements;
+  const profile = profilesCache.find((p) => p.name === $("profile-choices").value);
+  $("delete-profile").hidden = !$("profile-choices").value;
+  if (!profile) return;
+  if (profile.base_url) form.base_url.value = profile.base_url;
+  if (profile.model) { form.model.value = profile.model; fillModelChoices([profile.model]); }
+  if (profile.context_window) form.context_window.value = profile.context_window;
+  modelChanged();
+}
+
+async function saveProfile() {
+  const form = $("job-form").elements;
+  const name = (window.prompt(t("set.profileNamePrompt"), $("profile-choices").value || "") ?? "").trim();
+  if (!name) return;
+  try {
+    await api("/api/providers", {
+      name, provider: "openai", base_url: form.base_url.value.trim(),
+      model: form.model.value.trim(),
+      context_window: form.context_window.value === "" ? null : Number(form.context_window.value),
+      api_key: form.api_key.value,
+    });
+    await refreshProfiles();
+    $("profile-choices").value = name;
+    $("delete-profile").hidden = false;
+  } catch (error) {
+    $("form-error").textContent = error.message;
+    $("form-error").hidden = false;
+  }
+}
+
+async function deleteProfile() {
+  const name = $("profile-choices").value;
+  if (!name || !window.confirm(t("set.profileDeleteConfirm"))) return;
+  await api(`/api/providers/${encodeURIComponent(name)}`, null, "DELETE");
+  await refreshProfiles();
+  $("profile-choices").value = "";
+  $("delete-profile").hidden = true;
 }
 
 function modelChanged() {
@@ -280,8 +365,7 @@ async function refreshHealth() {
     const health = await api(`/api/health?${query}`);
     if (query !== modelQuery() || form.provider.value !== "ollama") return;
     if (health.reachable) {
-      const names = [...new Set([form.model.value, ...health.installed])].filter(Boolean);
-      $("model-list").replaceChildren(...names.map((name) => el("option", { value: name })));
+      fillModelChoices(health.installed);
     }
     const problems = [...health.problems, ...app.catalog.problems];
     box.replaceChildren(
@@ -307,7 +391,7 @@ function agentChanged() {
   form.provider.value = values.provider ?? "ollama";
   form.base_url.value = values.base_url;
   form.model.value = values.model;
-  $("model-list").replaceChildren(el("option", { value: values.model }));
+  fillModelChoices([values.model]);
   form.timeout_hours.value = values.request_timeout_seconds / 3600;
   providerChanged();
   $("tool-list").replaceChildren(...app.catalog.tools.filter((tool) => agent.tools.includes(tool.name)).map((tool) =>
@@ -362,6 +446,9 @@ function readForm() {
     base_url: form.base_url.value.trim(),
     finding_sweeps: required("finding_sweeps"),
     ...(form.provider.value === "openai" && form.api_key.value ? { api_key: form.api_key.value } : {}),
+    ...(form.provider.value === "openai" && $("profile-choices").value ? { provider_profile: $("profile-choices").value } : {}),
+    ...(form.provider.value === "openai" && form.top_p.value !== "" ? { top_p: Number(form.top_p.value) } : {}),
+    retry_guidance: form.retry_guidance.value,
     context_window: required("context_window"),
     max_output_tokens: required("max_output_tokens"),
     temperature: required("temperature"),
@@ -482,6 +569,16 @@ function runPath() {
   return [target, run.spec.agent].filter(Boolean).join(" · ");
 }
 
+/* The model actually running this job, shown live in the run header and the left rail (D). */
+function renderRunModel(run) {
+  const provider = t(`provider.${run.spec.provider === "openai" ? "openai" : "ollama"}`);
+  const label = `${t("run.modelLabel")} ${run.spec.model} · ${provider}`;
+  const line = $("run-model");
+  line.textContent = label;
+  line.hidden = false;
+  if (ACTIVE.has(run.status)) $("health").replaceChildren(el("p", { class: "mono" }, run.spec.model), el("p", { class: "hint" }, provider));
+}
+
 function summary(node) {
   if (node.type === "tool") {
     const input = parse(node.input) ?? {};
@@ -503,6 +600,7 @@ function renderRun() {
   $("run-title").textContent = run.spec.steps[0];
   $("run-title").title = run.spec.steps.join("\n");
   $("run-path").textContent = runPath();
+  renderRunModel(run);
   const totals = tokenTotals(nodes);
   $("fig-turns").textContent = thinkNodes(nodes).length;
   $("fig-tools").textContent = toolNodes(nodes).length;
@@ -511,9 +609,14 @@ function renderRun() {
   $("status-pill").className = `status-pill s-${run.status}${active ? " live" : ""}`;
   $("status-text").textContent = statusText(run.status);
   $("stop").hidden = !active;
-  $("resume").hidden = !RESUMABLE.includes(run.status);
+  $("resume").hidden = !RESUMABLE.includes(run.status) || run.status === "done";
+  $("revise").hidden = run.status !== "done";
   $("fig-limit-box").hidden = !active;
   if (active && document.activeElement !== $("fig-limit")) $("fig-limit").value = run.spec.max_minutes ?? "";
+  $("fig-attempts-box").hidden = !active;
+  if (active && document.activeElement !== $("fig-attempts")) $("fig-attempts").value = run.spec.max_attempts ?? "";
+  $("composer-bar").hidden = false;
+  $("composer-send").textContent = active ? t("composer.send") : t("composer.sendContinue");
   renderClock();
   renderActiveTab();
   if (app.palette.open) renderPalette();
@@ -605,9 +708,48 @@ function renderOverview() {
     el("section", { class: "card block" },
       el("div", { class: "card-h" }, el("h2", {}, t("ov.summary"))),
       el("div", { class: "block-body" }, summary)),
+    toolBreakdownCard(nodes),
     stagesCard(nodes),
     findingsOverview(),
   );
+}
+
+/* Which tools the job used, how often, how reliably and how long — grouped live by tool name (G). */
+function toolBreakdown(nodes) {
+  const groups = new Map();
+  for (const node of toolNodes(nodes)) {
+    const name = String(factsOf(node).tool ?? node.title ?? "tool");
+    const row = groups.get(name) ?? { name, total: 0, ok: 0, failed: 0, running: 0, seconds: 0, done: 0 };
+    row.total += 1;
+    if (node.status === "running") row.running += 1;
+    else {
+      row.done += 1;
+      row.seconds += durationOf(node);
+      if (node.status === "ok") row.ok += 1; else row.failed += 1;
+    }
+    groups.set(name, row);
+  }
+  return [...groups.values()].sort((a, b) => b.total - a.total);
+}
+
+function toolBreakdownCard(nodes) {
+  const rows = toolBreakdown(nodes);
+  const body = rows.length
+    ? el("table", { class: "tool-table" },
+        el("thead", {}, el("tr", {},
+          el("th", {}, t("tool.name")), el("th", { class: "num" }, t("tool.calls")),
+          el("th", { class: "num" }, t("tool.ok")), el("th", { class: "num" }, t("tool.failed")),
+          el("th", { class: "num" }, t("tool.avg")))),
+        el("tbody", {}, ...rows.map((row) => el("tr", {},
+          el("td", { class: "mono" }, row.name, row.running ? el("span", { class: "run-badge" }, `· ${row.running} ${t("tool.live")}`) : null),
+          el("td", { class: "num" }, String(row.total)),
+          el("td", { class: "num" }, String(row.ok)),
+          el("td", { class: "num" }, row.failed ? el("strong", {}, String(row.failed)) : "0"),
+          el("td", { class: "num" }, row.done ? `${(row.seconds / row.done).toFixed(1)}s` : "—")))))
+    : el("p", { class: "empty" }, t("tool.none"));
+  return el("section", { class: "card block" },
+    el("div", { class: "card-h" }, el("h2", {}, t("tool.title"))),
+    el("div", { class: "block-body" }, body));
 }
 
 function liveHero(nodes) {
@@ -673,7 +815,7 @@ function outcomeHero(run) {
       el("div", { class: "hero-op-text" },
         el("h2", {}, statusText(run.status)),
         message ? el("p", { class: "hero-sub" }, message) : null)),
-    RESUMABLE.includes(run.status) ? el("p", { class: "hero-hint" }, t("result.continueHint"), el("code", {}, run.folder)) : null,
+    RESUMABLE.includes(run.status) ? el("p", { class: "hero-hint" }, t("result.continueHint")) : null,
   );
 }
 
@@ -1001,7 +1143,7 @@ function renderReportSlot() {
     reportBar(run),
     run.status !== "done" && run.message ? el("p", { class: "notice" }, run.message) : null,
     RESUMABLE.includes(run.status) ? el("label", { class: "answer" }, run.status === "blocked" ? t("result.yourAnswer") : t("result.optional"),
-      el("textarea", { id: "answer", name: "answer", rows: 3 }), el("span", { class: "hint" }, t("result.continueHint"), el("code", {}, run.folder))) : null,
+      el("textarea", { id: "answer", name: "answer", rows: 3 }), el("span", { class: "hint" }, t("result.continueHint"))) : null,
     !run.results.length && ACTIVE.has(run.status) ? el("p", { class: "hint" }, t("result.waiting")) : null,
     ...charts.map((file) => el("a", { class: "chart", href: fileUrl(file), target: "_blank" }, el("img", { src: fileUrl(file), alt: file.path.split("/").at(-1) }))),
     ...steps,
@@ -1613,6 +1755,87 @@ async function setLimit() {
   }
 }
 
+async function setAttempts() {
+  const input = $("fig-attempts");
+  const raw = input.value.trim();
+  const attempts = Number(raw);
+  if (raw === "" || !Number.isInteger(attempts) || attempts < 1 || attempts > 100) {
+    input.value = app.run.spec.max_attempts ?? "";
+    return;
+  }
+  try {
+    const updated = await api(`/api/runs/${app.run.id}`, { max_attempts: attempts }, "PATCH");
+    app.run.spec = updated.spec;
+  } catch {
+    input.value = app.run.spec.max_attempts ?? "";
+  }
+}
+
+/* ========== composer: chat with the running job, attach files, revise a finished report (B, C, H) ========== */
+
+function renderComposerFiles() {
+  $("composer-files").replaceChildren(...app.composerFiles.map((path) =>
+    el("span", { class: "chip file-chip" }, path.split("/").pop(),
+      el("button", {
+        type: "button", class: "chip-x", "aria-label": t("composer.remove"),
+        onclick: () => { app.composerFiles = app.composerFiles.filter((other) => other !== path); renderComposerFiles(); },
+      }, "✕"))));
+}
+
+async function uploadOne(file) {
+  const response = await fetch(`/api/runs/${app.run.id}/upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error);
+  return answer.path;
+}
+
+async function attachFiles(event) {
+  const files = [...event.target.files];
+  event.target.value = "";
+  if (!files.length) return;
+  $("composer-hint").textContent = t("composer.uploading");
+  try {
+    for (const file of files) app.composerFiles.push(await uploadOne(file));
+    renderComposerFiles();
+    $("composer-hint").textContent = "";
+  } catch (error) {
+    $("composer-hint").textContent = error.message;
+  }
+}
+
+async function sendComposer(event) {
+  event?.preventDefault();
+  if (!app.run) return;
+  const text = $("composer-text").value.trim();
+  const files = [...app.composerFiles];
+  if (!text && !files.length) return;
+  $("composer-send").disabled = true;
+  try {
+    if (ACTIVE.has(app.run.status)) {
+      await api(`/api/runs/${app.run.id}/message`, { text, files });
+      $("composer-hint").textContent = t("composer.sent");
+    } else {
+      const note = files.length ? `${text}\n\nAttached files under /work: ${files.join(", ")}`.trim() : text;
+      await api(`/api/runs/${app.run.id}/resume`, { answer: note });
+      app.source?.close();
+      connect(app.run.id);
+      $("composer-hint").textContent = "";
+    }
+    $("composer-text").value = "";
+    app.composerFiles = [];
+    renderComposerFiles();
+  } catch (error) {
+    $("composer-hint").textContent = error.message;
+  } finally {
+    $("composer-send").disabled = false;
+  }
+}
+
+function startRevise() {
+  if (!$("composer-text").value.trim()) $("composer-text").value = t("run.reviseHint");
+  $("composer-text").focus();
+}
+
 /* ========== Wiring ========== */
 
 function markLang() {
@@ -1637,6 +1860,17 @@ $("job-form").onsubmit = start;
 modelSettings.provider.onchange = providerChanged;
 modelSettings.base_url.onchange = modelChanged;
 modelSettings.model.onchange = modelChanged;
+$("model-choices").onchange = () => {
+  const select = $("model-choices");
+  if (select.value === CUSTOM_MODEL) {
+    modelSettings.model.hidden = false;
+    modelSettings.model.focus();
+    return;
+  }
+  modelSettings.model.value = select.value;
+  modelSettings.model.hidden = true;
+  modelChanged();
+};
 modelSettings.context_window.oninput = updateLimits;
 modelSettings.max_output_tokens.oninput = updateLimits;
 $("test-provider").onclick = () => {
@@ -1649,8 +1883,20 @@ $("menu").onclick = () => document.body.classList.toggle("menu-open");
 $("view-run").addEventListener("pointerdown", (event) => { if (!event.target.closest("#menu")) document.body.classList.remove("menu-open"); });
 $("stop").onclick = () => act("stop");
 $("resume").onclick = () => act("resume");
+$("revise").onclick = startRevise;
 $("fig-limit").onchange = setLimit;
 $("fig-limit").onkeydown = (event) => { if (event.key === "Enter") $("fig-limit").blur(); };
+$("fig-attempts").onchange = setAttempts;
+$("fig-attempts").onkeydown = (event) => { if (event.key === "Enter") $("fig-attempts").blur(); };
+$("profile-choices").onchange = profileChosen;
+$("save-profile").onclick = saveProfile;
+$("delete-profile").onclick = deleteProfile;
+$("composer-bar").onsubmit = sendComposer;
+$("composer-attach").onclick = () => $("composer-file-input").click();
+$("composer-file-input").onchange = attachFiles;
+$("composer-text").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) sendComposer();
+});
 
 $("tabbar").addEventListener("click", (event) => {
   const tab = event.target.closest("[data-tab]");

@@ -95,6 +95,8 @@ class OpenAIClient:
             "temperature": options.temperature,
             "max_tokens": options.max_output_tokens,
         }
+        if options.top_p is not None:
+            body["top_p"] = options.top_p
         if options.seed is not None:
             body["seed"] = options.seed
         if tools:

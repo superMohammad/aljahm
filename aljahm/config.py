@@ -20,6 +20,7 @@ DEFAULT_SPEC: JsonObject = {
     "max_output_tokens": 16384,
     "whole_model_on_gpu": True,
     "temperature": 0.6,
+    "top_p": None,
     "seed": None,
     "thinking": True,
     "request_timeout_seconds": 6 * 3600,
@@ -30,6 +31,7 @@ DEFAULT_SPEC: JsonObject = {
     "compact_at_percent": 65,
     "drift_policy": "warn",
     "max_attempts": 3,
+    "retry_guidance": "",
     "finding_sweeps": 1,
     "same_result_limit": guard.SAME_RESULT_LIMIT,
     "same_error_limit": guard.SAME_ERROR_LIMIT,
@@ -60,6 +62,7 @@ SPEC_SCHEMA: JsonObject = {
         "max_output_tokens": {"type": "integer", "minimum": 256},
         "whole_model_on_gpu": {"type": "boolean"},
         "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+        "top_p": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
         "seed": {"type": ["integer", "null"], "minimum": 0},
         "thinking": {"type": "boolean"},
         "request_timeout_seconds": {"type": "integer", "minimum": 10},
@@ -70,6 +73,7 @@ SPEC_SCHEMA: JsonObject = {
         "compact_at_percent": {"type": "integer", "minimum": 30, "maximum": 80},
         "drift_policy": {"enum": ["warn", "strict"]},
         "max_attempts": {"type": "integer", "minimum": 1, "maximum": 100},
+        "retry_guidance": {"type": "string", "maxLength": 10_000},
         "finding_sweeps": {"type": "integer", "minimum": 1, "maximum": 20},
         "same_result_limit": _GUARD_LIMIT,
         "same_error_limit": _GUARD_LIMIT,
@@ -104,6 +108,7 @@ class JobSpec:
     max_output_tokens: int
     whole_model_on_gpu: bool
     temperature: float
+    top_p: float | None  # nucleus sampling for an OpenAI-compatible provider; None leaves it to the provider default
     seed: int | None  # a fixed seed aids repeatability but does not alone make generation deterministic
     thinking: bool
     request_timeout_seconds: int
@@ -114,6 +119,7 @@ class JobSpec:
     compact_at_percent: int
     drift_policy: str  # "warn": note a changed environment on resume and continue; "strict": refuse to resume
     max_attempts: int
+    retry_guidance: str  # extra instructions appended verbatim to the retry prompt after a rejected attempt
     finding_sweeps: int  # total hunting passes before the final combined report; 1 means a single pass, no change
     same_result_limit: int
     same_error_limit: int

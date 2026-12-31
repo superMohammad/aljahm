@@ -19,7 +19,8 @@ from aljahm.config import DEFAULT_SPEC, SpecError
 from aljahm.jsontypes import Json, JsonObject
 from aljahm.llm import OllamaClient, OllamaError, model_health, model_info
 from aljahm.providers import backend_health, backend_info
-from aljahm.web.runs import ACTIVE, Run, RunConflict, RunManager, RunNotFound
+from aljahm.web.providers_store import ProfileError
+from aljahm.web.runs import ACTIVE, MAX_UPLOAD_BYTES, BadUpload, Run, RunConflict, RunManager, RunNotFound
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).resolve().parent / "static"
@@ -81,6 +82,9 @@ def build_handler(manager: RunManager, project: Path) -> type[BaseHTTPRequestHan
         def do_PATCH(self) -> None:
             self._handle(self._patch)
 
+        def do_DELETE(self) -> None:
+            self._handle(self._delete)
+
         def _handle(self, action: Callable[[str, dict[str, list[str]]], None]) -> None:
             address = urllib.parse.urlsplit(self.path)
             try:
@@ -88,7 +92,7 @@ def build_handler(manager: RunManager, project: Path) -> type[BaseHTTPRequestHan
                 action(urllib.parse.unquote(address.path), urllib.parse.parse_qs(address.query))
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
-            except (SpecError, BadRequest) as error:
+            except (SpecError, BadRequest, BadUpload, ProfileError) as error:
                 self._json(400, {"error": str(error)})
             except PermissionError as error:
                 self._json(403, {"error": str(error)})
@@ -126,6 +130,8 @@ def build_handler(manager: RunManager, project: Path) -> type[BaseHTTPRequestHan
                     self._json(502, {"error": str(error)})
                 except ValueError as error:
                     raise BadRequest("Check the Ollama address and port.") from error
+            elif path == "/api/providers":
+                self._json(200, {"providers": cast(Json, manager.providers.list())})
             elif path == "/api/runs":
                 self._json(200, {"runs": [run_json(run, manager) for run in manager.all()]})
             elif match := re.fullmatch(r"/api/runs/([\w-]+)", path):
@@ -150,6 +156,12 @@ def build_handler(manager: RunManager, project: Path) -> type[BaseHTTPRequestHan
                 raise FileNotFoundError("not found")
 
         def _post(self, path: str, query: dict[str, list[str]]) -> None:
+            if match := re.fullmatch(r"/api/runs/([\w-]+)/upload", path):
+                # Raw bytes, not JSON: the file name rides in the query, the file is the whole body.
+                name = query.get("name", [""])[0]
+                data = self._raw_body()
+                self._json(201, {"path": manager.save_upload(match[1], name, data)})
+                return
             body = self._body()
             if path == "/api/provider-check":
                 # The API key travels in the POST body, never a URL, so it is not logged or cached as a query string.
@@ -170,26 +182,67 @@ def build_handler(manager: RunManager, project: Path) -> type[BaseHTTPRequestHan
                     self._json(502, {"error": str(error)})
                 except ValueError as error:
                     raise BadRequest("Check the provider address.") from error
+            elif path == "/api/providers":
+                if not isinstance(body, dict):
+                    raise BadRequest("send a JSON object")
+                self._json(200, {"provider": cast(Json, manager.providers.save(body))})
             elif path == "/api/runs":
                 self._json(201, run_json(manager.create(body), manager))
             elif match := re.fullmatch(r"/api/runs/([\w-]+)/(stop|resume)", path):
                 answer = str(body.get("answer", "")).strip() if isinstance(body, dict) else ""
                 run = manager.stop(match[1]) if match[2] == "stop" else manager.resume(match[1], answer)
                 self._json(200, run_json(run, manager))
+            elif match := re.fullmatch(r"/api/runs/([\w-]+)/message", path):
+                if not isinstance(body, dict):
+                    raise BadRequest("send a JSON object")
+                text = str(body.get("text", "")).strip()
+                raw_files = body.get("files")
+                files = tuple(str(name) for name in raw_files if str(name)) if isinstance(raw_files, list) else ()
+                if not text and not files:
+                    raise BadRequest("the message is empty")
+                self._json(200, run_json(manager.post_message(match[1], text, files), manager))
             else:
                 raise FileNotFoundError("not found")
 
         def _patch(self, path: str, query: dict[str, list[str]]) -> None:
             body = self._body()
-            if match := re.fullmatch(r"/api/runs/([\w-]+)", path):
-                if not isinstance(body, dict) or set(body) != {"max_minutes"}:
-                    raise BadRequest("send a JSON object with only max_minutes")
+            if not (match := re.fullmatch(r"/api/runs/([\w-]+)", path)):
+                raise FileNotFoundError("not found")
+            allowed = {"max_minutes", "max_attempts", "retry_guidance"}
+            if not isinstance(body, dict) or not body or not set(body) <= allowed:
+                raise BadRequest(f"send a JSON object with any of: {', '.join(sorted(allowed))}")
+            run_id = match[1]
+            run = manager.get(run_id)
+            if "max_minutes" in body:
                 minutes = body["max_minutes"]
                 if minutes is not None and (not isinstance(minutes, int) or isinstance(minutes, bool) or minutes < 1):
                     raise BadRequest("max_minutes must be a whole number of minutes of at least 1, or null for no limit")
-                self._json(200, run_json(manager.set_minutes(match[1], minutes), manager))
+                run = manager.set_minutes(run_id, minutes)
+            if "max_attempts" in body:
+                attempts = body["max_attempts"]
+                if not isinstance(attempts, int) or isinstance(attempts, bool) or not 1 <= attempts <= 100:
+                    raise BadRequest("max_attempts must be a whole number from 1 to 100")
+                run = manager.set_attempts(run_id, attempts)
+            if "retry_guidance" in body:
+                guidance = body["retry_guidance"]
+                if not isinstance(guidance, str) or len(guidance) > 10_000:
+                    raise BadRequest("retry_guidance must be text of at most 10000 characters")
+                run = manager.set_retry_guidance(run_id, guidance)
+            self._json(200, run_json(run, manager))
+
+        def _delete(self, path: str, query: dict[str, list[str]]) -> None:
+            if match := re.fullmatch(r"/api/providers/([^/]+)", path):
+                manager.providers.delete(match[1])
+                self._json(200, {"deleted": match[1]})
             else:
                 raise FileNotFoundError("not found")
+
+        def _raw_body(self) -> bytes:
+            length = self.headers.get("Content-Length", "")
+            if not length.isdigit() or int(length) > MAX_UPLOAD_BYTES:
+                self.close_connection = True
+                raise BadUpload(f"the upload needs a Content-Length of at most {MAX_UPLOAD_BYTES} bytes")
+            return self.rfile.read(int(length))
 
         def _body(self) -> Json:
             length = self.headers.get("Content-Length", "")

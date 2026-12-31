@@ -83,6 +83,10 @@ class FakeOllama:
                     self._line({"thinking": "."})
                 if reply.get("drop"):
                     return
+                if reply.get("error"):
+                    self.wfile.write(json.dumps({"error": reply["error"]}).encode() + b"\n")
+                    self.wfile.flush()
+                    return
                 self._line({"content": reply.get("content", "")})
                 calls = reply.get("calls", [])
                 if calls:

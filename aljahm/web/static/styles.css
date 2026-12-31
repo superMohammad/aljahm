@@ -539,3 +539,28 @@ body.rail-collapsed .composer{padding-inline-start:64px}
   .legend{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* Provider profiles + top-p (compose) */
+.profile-actions{display:flex;gap:6px;margin-top:4px}
+.quiet.sm{padding:5px 9px;font-size:12px}
+.run-model{font-family:var(--mono);font-size:12px;color:var(--soft);margin:2px 0 0}
+
+/* Per-tool statistics (overview) */
+.tool-table{width:100%;border-collapse:collapse;font-size:13px}
+.tool-table th,.tool-table td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:start}
+.tool-table thead th{color:var(--dim);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.tool-table td.num,.tool-table th.num{text-align:end;font-variant-numeric:tabular-nums}
+.tool-table tbody tr:last-child td{border-bottom:0}
+.run-badge{color:var(--ok,#4ade80);font-size:11px;margin-inline-start:6px}
+
+/* Chat composer (run view) */
+.composer-bar{flex:none;border-top:1px solid var(--line);background:var(--panel);padding:10px 16px;display:flex;flex-direction:column;gap:6px}
+.composer-row{display:flex;gap:8px;align-items:flex-end}
+.composer-row textarea{flex:1;resize:vertical;min-height:38px;max-height:180px}
+.composer-attach{flex:none;font-size:20px}
+.composer-send{flex:none;white-space:nowrap}
+.composer-files{display:flex;flex-wrap:wrap;gap:6px}
+.composer-hint{font-size:12px;color:var(--dim);margin:0;min-height:1em}
+.file-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line-strong);border-radius:999px;padding:3px 6px 3px 10px;font-size:12px;font-family:var(--mono);color:var(--soft)}
+.chip-x{color:var(--dim);font-size:12px;line-height:1;padding:0 2px}
+.chip-x:hover{color:var(--ink)}

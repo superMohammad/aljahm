@@ -266,6 +266,28 @@ class ModelMisbehaves(AppCase):
         self.model(script)
         self.assertEqual(self.finished(self.launch())["status"], "done")
 
+    def test_unreadable_tool_call_is_corrected_not_fatal(self) -> None:
+        # The model server rejects a malformed tool call mid-stream; the run must feed it back and carry on, not end.
+        def script(body, n):
+            if n == 1:
+                return {"error": 'invalid arguments in call to tool "write_file": invalid character \'C\''}
+            self.assertIn("could not be read", body["messages"][-1]["content"])
+            self.assertIn("valid, complete JSON", body["messages"][-1]["content"])
+            return submit()
+
+        self.model(script)
+        run_id = self.launch()
+        self.assertEqual(self.finished(run_id)["status"], "done")
+        self.assertEqual(len(self.fake.requests), 2, "the rejected call is not retried verbatim, only corrected")
+
+    def test_repeated_unreadable_tool_calls_fail_cleanly(self) -> None:
+        # A model that keeps emitting unreadable calls gives up as 'failed', not an infrastructure 'interrupted'.
+        self.model(lambda body, n: {"error": 'invalid arguments in call to tool "x": repair failed to produce a call'})
+        run = self.finished(self.launch(max_attempts=1))
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("could not be read", run["message"])
+        self.assertEqual(len(self.fake.requests), session.MAX_TOOL_FAULTS)
+
     def test_tool_cap_answers_every_call(self) -> None:
         def script(body, n):
             if n == 1:
@@ -662,7 +684,9 @@ class Stuck(AppCase):
             return {"calls": [call("run_shell", command=f"echo {n}; sleep 0.2")]}
 
         self.model(script)
-        with mock.patch.object(job, "SECONDS_PER_MINUTE", 2):
+        # A few real seconds of budget (one "minute"): enough headroom to warn then submit even under load, while
+        # the second run below — which never submits — still reliably hits the deadline. A tighter value flakes.
+        with mock.patch.object(job, "SECONDS_PER_MINUTE", 4):
             run_id = self.launch(max_minutes=1)
             self.assertEqual(self.finished(run_id)["status"], "done")
             self.model(lambda body, n: {"calls": [call("run_shell", command=f"echo {n}; sleep 0.2")]})
@@ -994,6 +1018,23 @@ class Pieces(unittest.TestCase):
         path.write_bytes(path.read_bytes() + b'{"id": "n')
         Trace(path).note("setup", "b", ("n1",), "", "")
         self.assertEqual([node.title for node in read_nodes(path).values()], ["a", "b"])
+
+
+class OllamaErrorClassification(unittest.TestCase):
+    def test_tool_argument_error_is_recoverable_and_not_retried(self) -> None:
+        error = llm.OllamaError('Ollama failed while answering: invalid arguments in call to tool "x": bad', retryable=True)
+        self.assertTrue(error.recoverable)
+        self.assertFalse(error.retryable, "re-sending the identical request only reproduces the bad tool call")
+
+    def test_connection_error_stays_retryable_and_not_recoverable(self) -> None:
+        error = llm.OllamaError("cannot reach Ollama at http://x: connection refused", retryable=True)
+        self.assertFalse(error.recoverable)
+        self.assertTrue(error.retryable)
+
+    def test_out_of_memory_is_not_treated_as_recoverable(self) -> None:
+        error = llm.OllamaError("Ollama answered HTTP 500: cudaMalloc failed: out of memory", retryable=True)
+        self.assertFalse(error.recoverable)
+        self.assertTrue(error.retryable)
 
 
 if __name__ == "__main__":

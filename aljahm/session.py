@@ -17,6 +17,7 @@ from aljahm.config import JobSpec, schema_problems
 from aljahm.gpu import GpuSample, sample_gpu
 from aljahm.guard import Action, Halt
 from aljahm.jsontypes import JsonObject
+from aljahm.live import RunControls, UserMessage
 from aljahm.llm import ChatOptions, HaltWhen, OllamaError, Progress, Reply
 from aljahm.measurement.telemetry import event
 from aljahm.messages import Message, ToolCall, from_json, text_message, to_json, tool_message
@@ -29,6 +30,7 @@ SUBMIT = "submit_result"
 BLOCKED = "report_blocked"
 MAX_STALLS = 5
 MAX_REJECTIONS = 6
+MAX_TOOL_FAULTS = 3  # consecutive tool calls the model server could not read before the attempt is given up
 MAX_REVIEW_OBJECTIONS = 2
 WRAP_UP_SHARE = 0.9
 WRAP_UP_TURNS = 3
@@ -110,6 +112,7 @@ class SessionSetup:
     workspace: Workspace
     check_workspace: Workspace
     budget: Budget
+    controls: RunControls
     started: float  # wall-clock epoch of the run, for display only
     started_monotonic: float  # monotonic anchor for the run, for elapsed time and the job deadline
     trace: Trace
@@ -229,6 +232,7 @@ def _options(spec: JobSpec) -> ChatOptions:
         max_output_tokens=spec.max_output_tokens,
         whole_model_on_gpu=spec.whole_model_on_gpu,
         temperature=spec.temperature,
+        top_p=spec.top_p,
         seed=spec.seed,
         timeout_seconds=spec.request_timeout_seconds,
     )
@@ -350,7 +354,8 @@ def _think(setup: SessionSetup, state: SessionState, specs: Sequence[JsonObject]
         setup.trace.close(node, "stopped", "Thinking was stopped", "", {})
         raise
     except OllamaError as error:
-        setup.trace.close(node, "problem", "The model did not answer", str(error), {})
+        title = "The model sent a tool call that could not be read" if error.recoverable else "The model did not answer"
+        setup.trace.close(node, "problem", title, str(error), {})
         raise
     if reply.halted is not None:
         title = "Thinking went in circles" if reply.halted == "circling" else "Thought for too long"
@@ -466,6 +471,29 @@ def _add(state: SessionState, message: Message, parents: tuple[str, ...]) -> Ses
         unseen=state.unseen + context.characters([message]),
         parents=parents,
     )
+
+
+def _message_body(message: UserMessage) -> str:
+    """The text the person sent, with any attached file paths named, shown to the model as a user turn."""
+    attached = f"Attached files under /work: {', '.join(message.files)}" if message.files else ""
+    parts = [part for part in (message.text.strip(), attached) if part]
+    return "\n\n".join(parts) if parts else "(empty message)"
+
+
+def _retry_message(filled: str, guidance: str) -> str:
+    """Append the person's retry guidance verbatim, after fill(), so any {{...}} in it stays literal, not substituted."""
+    trimmed = guidance.strip()
+    return f"{filled}\n\n{trimmed}" if trimmed else filled
+
+
+def _deliver(setup: SessionSetup, state: SessionState) -> SessionState:
+    """Add any messages the person sent to the running job as user turns, before the next think. Exactly-once."""
+    for message in setup.controls.mailbox.drain():
+        body = _message_body(message)
+        shown = f"The person sent you a message while you work. Treat it as guidance:\n{body}"
+        node = setup.trace.note("trigger", "You sent a message", state.parents, body, "")
+        state = _add(state, text_message("user", shown), (node,))
+    return state
 
 
 def _readable(setup: SessionSetup, result: JsonObject) -> str:
@@ -619,6 +647,14 @@ def _notes_from(reply: Reply) -> Message:
     return replace(reply.message, content=notes, thinking="", tool_calls=())
 
 
+def _tool_fault_message(detail: str) -> str:
+    """Told to the model after the server rejected its tool call, so it can resend it correctly instead of the run ending."""
+    return (
+        f"Your last tool call could not be read and was not run: {detail}. "
+        "Call the tool again with valid, complete JSON arguments."
+    )
+
+
 def _without_action(setup: SessionSetup, state: SessionState, reply: Reply) -> SessionState:
     """The reply led to no tool call: say what to do instead, and keep the thinking that was cut off."""
     if reply.halted is None and not reply.cut_off:
@@ -680,8 +716,10 @@ def run_session(setup: SessionSetup, initial: SessionState) -> Outcome:
     specs = tool_specs(setup)
     state = initial
     slowest = 0.0
+    tool_faults = 0  # consecutive tool calls the model server could not read; reset on any readable answer
     while True:
         setup.cancel.check()
+        state = _deliver(setup, state)
         deadline = setup.budget.deadline
         if deadline is not None and time.monotonic() >= deadline:
             minutes = max(round((deadline - setup.started_monotonic) / 60), 1)
@@ -702,7 +740,19 @@ def run_session(setup: SessionSetup, initial: SessionState) -> Outcome:
             state = _add(replace(state, wrapping_up=True), message, state.parents)
 
         turn_started = time.monotonic()
-        reply, state = _think(setup, state, specs)
+        try:
+            reply, state = _think(setup, state, specs)
+        except OllamaError as error:
+            if not error.recoverable:
+                raise
+            tool_faults += 1
+            if tool_faults >= MAX_TOOL_FAULTS:
+                reason = f"The model kept sending tool calls that could not be read: {error}"
+                return Outcome("failed", None, reason, state, False)
+            state = _add(state, text_message("user", _tool_fault_message(str(error))), state.parents)
+            setup.save(state)
+            continue
+        tool_faults = 0
         slowest = max(slowest, time.monotonic() - turn_started)
         for i, requested in enumerate(reply.message.tool_calls):
             identity = f"{state.parents[0]}/{i}"
@@ -741,7 +791,8 @@ def run_session(setup: SessionSetup, initial: SessionState) -> Outcome:
                 if state.rejections + 1 >= MAX_REJECTIONS:
                     return Outcome("failed", None, "The result kept failing its checks: " + "; ".join(problems), state, False)
                 listed = "\n".join(f"- {item}" for item in problems)
-                message = tool_message(call, fill(setup.prompts["rejected"], {"problems": listed}))
+                body = _retry_message(fill(setup.prompts["rejected"], {"problems": listed}), setup.controls.retry_guidance)
+                message = tool_message(call, body)
                 state = _add(replace(state, rejections=state.rejections + 1), message, state.parents)
             elif call.name == BLOCKED:
                 blocked, state = _report_blocked(setup, state, call, parent)
