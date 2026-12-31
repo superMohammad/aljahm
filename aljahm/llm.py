@@ -28,10 +28,21 @@ GPU_FULL = (
 )
 
 
+# Phrases the model server uses when the *model* produced a tool call it could not read (bad JSON arguments). Re-sending
+# the identical request just reproduces it, so such an error is not retryable; the session loop feeds it back instead.
+_RECOVERABLE_MODEL_HINTS = ("invalid arguments in call to tool", "repair failed to produce")
+
+
+def _is_recoverable_model_mistake(message: str) -> bool:
+    return any(hint in message for hint in _RECOVERABLE_MODEL_HINTS)
+
+
 class OllamaError(RuntimeError):
     def __init__(self, message: str, retryable: bool) -> None:
         super().__init__(message)
-        self.retryable = retryable
+        self.recoverable = _is_recoverable_model_mistake(message)
+        # A correctable model mistake is pointless to retry verbatim: the loop corrects it with feedback instead.
+        self.retryable = retryable and not self.recoverable
 
 
 @dataclass(frozen=True)
@@ -41,6 +52,7 @@ class ChatOptions:
     max_output_tokens: int
     whole_model_on_gpu: bool
     temperature: float
+    top_p: float | None
     seed: int | None
     timeout_seconds: int
 

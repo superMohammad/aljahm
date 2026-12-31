@@ -13,6 +13,7 @@ from aljahm.cancel import Budget, CancelToken
 from aljahm.catalog import Catalog, Tool, ToolContext
 from aljahm.config import JobSpec, SpecError
 from aljahm.jsontypes import JsonObject
+from aljahm.live import RunControls
 from aljahm.llm import OllamaError
 from aljahm.prompts import WORKFLOW_PROMPTS, fill
 from aljahm.providers import ChatClient, backend_health
@@ -59,6 +60,7 @@ class JobContext:
     trace: Trace
     cancel: CancelToken
     budget: Budget
+    controls: RunControls
     live: Live
 
 
@@ -162,6 +164,7 @@ def _setup(job: JobContext, step: state.Step) -> SessionSetup:
         started=job.started,
         started_monotonic=job.started_monotonic,
         budget=job.budget,
+        controls=job.controls,
         trace=job.trace,
         cancel=job.cancel,
         live=job.live,
@@ -213,7 +216,7 @@ def _work(job: JobContext, current: JobState) -> tuple[Phase, JobState]:
         state.settle(job.db, step.id, "blocked", "blocked", outcome.text, conversation)
         return "done", replace(current, outcome=outcome, parents=outcome.state.parents)
     else:
-        status: state.StepStatus = "failed" if step.attempts >= job.spec.max_attempts else "open"
+        status: state.StepStatus = "failed" if step.attempts >= job.controls.max_attempts else "open"
         state.settle(job.db, step.id, status, "failed", outcome.text, conversation)
         title = "Got stuck, so this attempt was stopped" if outcome.kind == "stuck" else "This attempt did not work"
         node = job.trace.open("check", title, outcome.state.parents, step.content, {})

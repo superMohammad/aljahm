@@ -221,11 +221,19 @@ def settle(db: sqlite3.Connection, step_id: int, status: StepStatus, kind: NoteK
 
 
 def reopen(db: sqlite3.Connection, answer: str) -> None:
-    """The person pressed Continue, and may have added something the model asked for."""
+    """The person pressed Continue, and may have added something the model asked for.
+
+    With an answer, reopen the first unsettled step; if every step is already verified or disputed (a finished
+    run the person wants to revise), reopen the last step so the final report step runs again with the note.
+    """
     row = db.execute("SELECT id FROM steps WHERE status NOT IN ('verified', 'disputed') ORDER BY id LIMIT 1").fetchone()
-    if row and answer:
-        db.execute("INSERT INTO notes (step_id, kind, text) VALUES (?, 'answer', ?)", (row["id"], answer))
-        db.execute("UPDATE steps SET status = 'open', attempts = 0 WHERE id = ?", (row["id"],))
+    target = row["id"] if row else None
+    if target is None and answer:
+        last = db.execute("SELECT id FROM steps ORDER BY id DESC LIMIT 1").fetchone()
+        target = last["id"] if last else None
+    if target is not None and answer:
+        db.execute("INSERT INTO notes (step_id, kind, text) VALUES (?, 'answer', ?)", (target, answer))
+        db.execute("UPDATE steps SET status = 'open', attempts = 0 WHERE id = ?", (target,))
         db.execute("UPDATE conversation SET between_tasks = 1")
     db.execute("UPDATE steps SET status = 'open', attempts = 0 WHERE status IN ('failed', 'blocked')")
 

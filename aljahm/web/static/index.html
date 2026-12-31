@@ -40,14 +40,24 @@
             <option value="ollama" data-i18n="provider.ollama">Local Ollama</option>
             <option value="openai" data-i18n="provider.openai">OpenAI-compatible API</option>
           </select></label>
+        <label class="profile-field" hidden><span class="field-label"><span data-i18n="set.profile">Saved profile</span>
+            <span class="hintdot" tabindex="0" role="note" data-i18n-title="set.profileHint" data-i18n-aria="set.profileHint" title="">i</span></span>
+          <select id="profile-choices"><option value="" data-i18n="set.profileNone">None</option></select>
+          <span class="profile-actions">
+            <button type="button" class="quiet sm" id="save-profile" data-i18n="set.profileSave">Save profile</button>
+            <button type="button" class="quiet sm" id="delete-profile" data-i18n="set.profileDelete" hidden>Delete</button>
+          </span></label>
         <label><span data-i18n="set.model">Model</span>
-          <input name="model" type="text" list="model-list" autocomplete="off" spellcheck="false" placeholder="model name">
-          <datalist id="model-list"></datalist></label>
+          <select id="model-choices"></select>
+          <input name="model" type="text" autocomplete="off" spellcheck="false" placeholder="model name" hidden></label>
         <label class="key-field wide" hidden><span class="field-label"><span data-i18n="set.apiKey">API key</span>
             <span class="hintdot" tabindex="0" role="note" data-i18n-title="set.apiKeyHint" data-i18n-aria="set.apiKeyHint" title="">i</span></span>
           <input name="api_key" type="password" autocomplete="off" data-i18n-ph="set.apiKeyPh" placeholder="Paste your provider key — kept only for this job"></label>
         <label><span data-i18n="set.temp">Temperature (0 to 2)</span>
           <input name="temperature" type="number" min="0" max="2" step="0.1"></label>
+        <label class="topp-field" hidden><span class="field-label"><span data-i18n="set.topP">Top-p (0 to 1)</span>
+            <span class="hintdot" tabindex="0" role="note" data-i18n-title="set.topPHint" data-i18n-aria="set.topPHint" title="">i</span></span>
+          <input name="top_p" type="number" min="0" max="1" step="0.05" data-i18n-ph="set.providerDefault" placeholder="Provider default"></label>
         <div class="wide model-limits">
           <label><span data-i18n="set.context">Context window (tokens)</span>
             <input name="context_window" type="number" min="8192" max="1048576" required></label>
@@ -77,7 +87,7 @@
           <div class="settings">
             <label class="wide"><span data-i18n="set.goal">Overall goal, if the steps need context</span>
               <input name="goal" type="text" autocomplete="off"></label>
-            <label class="wide"><span data-i18n="set.baseUrl">Ollama address</span>
+            <label class="wide"><span id="base-url-label" data-i18n="set.baseUrl">Ollama address</span>
               <input name="base_url" type="text" autocomplete="off"></label>
             <label><span data-i18n="set.timeout">Longest wait per answer (hours)</span><input name="timeout_hours" type="number" min="0.1" step="any"></label>
             <label><span data-i18n="set.maxThinking">Longest thinking per turn (tokens)</span><input name="max_thinking_tokens" type="number" min="200" data-i18n-ph="set.noLimit" placeholder="No limit"></label>
@@ -86,6 +96,7 @@
             <label><span data-i18n="set.maxToolCalls">Tools per turn</span><input name="max_tool_calls_per_turn" type="number" min="1" data-i18n-ph="set.noLimit" placeholder="No limit"></label>
             <label><span data-i18n="set.compactAt">Compact memory when this full (%)</span><input name="compact_at_percent" type="number" min="30" max="80"></label>
             <label><span data-i18n="set.maxAttempts">Attempts per step</span><input name="max_attempts" type="number" min="1" max="100"></label>
+            <label class="wide"><span data-i18n="set.retryGuidance">What to tell it on a retry</span><textarea name="retry_guidance" rows="2" maxlength="10000" data-i18n-ph="set.retryGuidancePh" placeholder="Extra guidance added when an attempt is rejected (optional)"></textarea></label>
             <label class="check"><input name="whole_model_on_gpu" type="checkbox"><span data-i18n="set.wholeGpu">Whole model on the graphics card (fastest)</span></label>
             <label class="check"><input name="thinking" type="checkbox"><span data-i18n="set.reason">Reason before acting</span></label>
             <fieldset class="wide"><legend data-i18n="set.toolsLegend">Tools it may use</legend><div class="tool-list" id="tool-list"></div></fieldset>
@@ -103,6 +114,7 @@
       <div class="run-title">
         <h1 id="run-title"></h1>
         <p class="run-path" id="run-path"></p>
+        <p class="run-model" id="run-model" hidden></p>
       </div>
       <span class="status-pill" id="status-pill"><span class="sdot" id="status-dot"></span><span id="status-text"></span></span>
       <dl class="quickstats">
@@ -111,10 +123,12 @@
         <div><dt data-i18n="run.tools">Tools used</dt><dd id="fig-tools">0</dd></div>
         <div><dt data-i18n="ov.tokens">Total tokens</dt><dd id="fig-tokens">0</dd></div>
         <div id="fig-limit-box" hidden><dt data-i18n="run.timeLimit">Time limit</dt><dd><input id="fig-limit" class="limit" type="number" min="1" step="1" inputmode="numeric" placeholder="none" aria-label="Time limit in minutes; empty means no limit" /><span class="unit" data-i18n="run.unitMin">min</span></dd></div>
+        <div id="fig-attempts-box" hidden><dt data-i18n="run.attempts">Attempts</dt><dd><input id="fig-attempts" class="limit" type="number" min="1" max="100" step="1" inputmode="numeric" aria-label="Attempts per step" /></dd></div>
       </dl>
       <button class="icon kbd" id="palette-open" data-i18n-aria="pal.open" data-i18n-title="pal.open" aria-label="Command menu" title="Command menu">⌘K</button>
       <button class="danger" id="stop" hidden data-i18n="run.stop">Stop</button>
       <button class="primary" id="resume" hidden data-i18n="run.continue">Continue</button>
+      <button class="quiet" id="revise" hidden data-i18n="run.revise">Revise report</button>
     </header>
 
     <nav class="tabbar" id="tabbar" role="tablist" data-i18n-aria="tab.overview" aria-label="Views">
@@ -180,6 +194,17 @@
       </section>
       <section class="tabpanel" id="tab-analytics" role="tabpanel" hidden></section>
     </div>
+
+    <form class="composer-bar" id="composer-bar" hidden>
+      <div class="composer-files" id="composer-files"></div>
+      <div class="composer-row">
+        <button type="button" class="icon composer-attach" id="composer-attach" data-i18n-aria="composer.attach" data-i18n-title="composer.attach" aria-label="Attach files" title="Attach files">＋</button>
+        <input type="file" id="composer-file-input" multiple hidden>
+        <textarea id="composer-text" rows="1" data-i18n-ph="composer.placeholder" placeholder="Send the model a message or guidance…"></textarea>
+        <button type="submit" class="primary composer-send" id="composer-send" data-i18n="composer.send">Send</button>
+      </div>
+      <p class="composer-hint" id="composer-hint" aria-live="polite"></p>
+    </form>
 
     <aside class="inspector-drawer" id="inspector-drawer" hidden>
       <div class="drawer-grip" id="drawer-grip" data-i18n-aria="insp.resize" aria-label="Drag to resize" role="separator" tabindex="0"></div>

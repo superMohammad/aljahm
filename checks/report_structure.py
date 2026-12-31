@@ -89,6 +89,7 @@ def _finding(index: int, finding: object, result: JsonObject, root: Path, seen_i
             f"{where}: no exploitation proof — reference a 'poc' file, or include the raw 'request' and 'response'"
         )
     shots = finding.get("screenshots")
+    valid_shots = 0
     for shot_index, shot in enumerate(shots if isinstance(shots, list) else []):
         if isinstance(shot, Mapping):
             name = str(shot.get("path", "")).strip()
@@ -98,6 +99,13 @@ def _finding(index: int, finding: object, result: JsonObject, root: Path, seen_i
             problems.append(f"{where}: screenshots[{shot_index}] has no path")
         elif not (root / name).is_file():
             problems.append(f"{where}: screenshots[{shot_index}] '{name}' was not found under /work")
+        else:
+            valid_shots += 1
+    if not poc and valid_shots == 0:
+        problems.append(
+            f"{where}: attach proof the reader can see — save a screenshot and reference it in 'screenshots', "
+            "or reference a 'poc' file. Text alone is not enough for a confirmed finding"
+        )
     return problems
 
 

@@ -15,8 +15,11 @@ FINAL_REPORT_STEP = (
     "finding from all the passes, de-duplicated. For every prose field write BOTH English and Arabic (title, summary, "
     "scope, and each finding's description, impact, steps and remediation, plus each attack chain) — the Arabic must "
     "really explain the same thing in Arabic, not the English pasted in. Write the summary as a plain-language story "
-    "of what was tested and what it means. Reference your saved PoCs and screenshots in each finding. Then submit the "
-    "combined totals, making sure the per-severity counts match the findings in report.json."
+    "of what was tested and what it means. Capture a screenshot that proves each confirmed finding and reference it "
+    "in that finding's screenshots list; capture several when they show different stages of the same issue. The "
+    "report embeds every screenshot you save under /work, so err on the side of more proof, not less. Reference your "
+    "saved PoCs too. Then submit the combined totals, making sure the per-severity counts match the findings in "
+    "report.json."
 )
 
 

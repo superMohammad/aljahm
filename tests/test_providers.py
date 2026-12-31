@@ -4,6 +4,7 @@ import json
 import threading
 import unittest
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -14,7 +15,7 @@ from aljahm.messages import Message, ToolCall, text_message, to_openai
 
 OPTIONS = ChatOptions(
     model="demo-model", context_window=8192, max_output_tokens=512,
-    whole_model_on_gpu=False, temperature=0.3, seed=7, timeout_seconds=30,
+    whole_model_on_gpu=False, temperature=0.3, top_p=None, seed=7, timeout_seconds=30,
 )
 
 
@@ -118,6 +119,19 @@ class OpenAIChat(unittest.TestCase):
         self.assertTrue(sent["stream"])
         self.assertEqual(sent["max_tokens"], 512)
         self.assertEqual(sent["seed"], 7)
+        # The context window governs this app's memory management only; it is never sent to the provider (honesty).
+        self.assertNotIn("context_window", sent)
+        self.assertNotIn("num_ctx", sent)
+
+    def test_top_p_passes_through_only_when_set(self) -> None:
+        fake = self.provider(lambda body: [_delta(content="ok"), _finish()])
+        client = providers.OpenAIClient(fake.url, "k")
+        client.chat(replace(OPTIONS, top_p=0.9), [text_message("user", "hi")], (), None, True,
+                    CancelToken(), lambda _p: None, lambda _e: None, lambda _p: None)
+        self.assertEqual(fake.requests[-1]["top_p"], 0.9)
+        client.chat(replace(OPTIONS, top_p=None), [text_message("user", "hi")], (), None, True,
+                    CancelToken(), lambda _p: None, lambda _e: None, lambda _p: None)
+        self.assertNotIn("top_p", fake.requests[-1])
 
     def test_reasoning_becomes_thinking(self) -> None:
         fake = self.provider(lambda body: [

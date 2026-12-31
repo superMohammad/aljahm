@@ -165,6 +165,25 @@ class ReportStructure(unittest.TestCase):
         problems = check(_result(), self.workspace)
         self.assertTrue(any("no exploitation proof" in p for p in problems))
 
+    def test_finding_with_neither_poc_nor_screenshot_is_flagged(self) -> None:
+        report = _report()
+        del report["findings"][0]["poc"]
+        del report["findings"][0]["screenshots"]
+        report["findings"][0]["request"] = "GET /?q=1 HTTP/1.1"
+        report["findings"][0]["response"] = "HTTP/1.1 500"
+        self._write(report)
+        problems = check(_result(), self.workspace)
+        # Text proof alone no longer satisfies a confirmed finding: a screenshot or a PoC is required.
+        self.assertTrue(any("save a screenshot" in p for p in problems))
+
+    def test_finding_with_a_screenshot_and_no_poc_passes(self) -> None:
+        report = _report()
+        del report["findings"][0]["poc"]
+        report["findings"][0]["request"] = "GET /?q=1 HTTP/1.1"
+        report["findings"][0]["response"] = "HTTP/1.1 500"
+        self._write(report)
+        self.assertEqual(check(_result(), self.workspace), [])
+
 
 if __name__ == "__main__":
     unittest.main()
